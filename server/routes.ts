@@ -1,10 +1,13 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { Router } from "express";
+import session from "express-session";
+import connectPgSimple from "connect-pg-simple";
 import { db } from "./storage";
 import { eq } from "drizzle-orm";
 import { users } from "./db/schema";
 import { insertUserSchema } from "../shared/schema";
+import { env } from "./config/env";
 import bcrypt from "bcryptjs";
 import newsRoutes from "./routes/news";
 import scriptsRoutes from "./routes/scripts";
@@ -35,7 +38,7 @@ router.post("/api/register", async (req, res) => {
       .values({ username, password: hashedPassword })
       .returning({ id: users.id, username: users.username });
     
-    req.session.userId = newUser.id;
+    (req.session as any).userId = newUser.id;
     res.json({ message: "User created successfully", user: newUser });
   } catch (error) {
     console.error("Registration error:", error);
@@ -58,7 +61,7 @@ router.post("/api/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid credentials" });
     }
     
-    req.session.userId = user.id;
+    (req.session as any).userId = user.id;
     res.json({ 
       message: "Login successful", 
       user: { id: user.id, username: user.username }
@@ -80,7 +83,7 @@ router.post("/api/logout", (req, res) => {
 });
 
 router.get("/api/user", async (req, res) => {
-  if (!req.session.userId) {
+  if (!(req.session as any).userId) {
     return res.status(401).json({ error: "Not authenticated" });
   }
   
@@ -88,7 +91,7 @@ router.get("/api/user", async (req, res) => {
     const [user] = await db
       .select({ id: users.id, username: users.username })
       .from(users)
-      .where(eq(users.id, req.session.userId))
+      .where(eq(users.id, (req.session as any).userId))
       .limit(1);
     
     if (!user) {
@@ -108,12 +111,28 @@ router.use("/api/scripts", scriptsRoutes);
 router.use("/api/media", mediaRoutes);
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  // Install bcryptjs if not present
-  try {
-    require("bcryptjs");
-  } catch {
-    console.warn("bcryptjs not found, password hashing will not work");
-  }
+  // bcryptjs is already imported at the top of the file
+  console.log("bcryptjs loaded successfully");
+
+  // Configure session store
+  const PgSession = connectPgSimple(session);
+  
+  // Session middleware
+  app.use(session({
+    store: new PgSession({
+      conString: env.DATABASE_URL,
+      tableName: 'session', // Table name for session storage
+      createTableIfMissing: true, // Auto-create session table
+    }),
+    secret: env.SESSION_SECRET,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      secure: env.NODE_ENV === 'production',
+      httpOnly: true,
+      maxAge: 24 * 60 * 60 * 1000, // 24 hours
+    },
+  }));
 
   // Mount all routes
   app.use(router);
