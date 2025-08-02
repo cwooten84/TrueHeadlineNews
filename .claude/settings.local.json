@@ -6,7 +6,9 @@
       "Bash(npm run build:*)",
       "Bash(curl:*)",
       "Bash(xvfb-run:*)",
-      "Bash(node:*)"
+      "Bash(node:*)",
+      "Bash(git remote add:*)",
+      "Bash(git add:*)"
     ],
     "deny": []
   }
