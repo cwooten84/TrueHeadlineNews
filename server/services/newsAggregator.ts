@@ -6,8 +6,8 @@ import { headlines, articles, newsSources, processingQueue } from "../db/schema"
 import { env, isServiceConfigured } from "../config/env";
 import { eq, inArray } from "drizzle-orm";
 
-// Queue for processing news aggregation jobs
-const newsQueue = new Bull("news-aggregation", env.REDIS_URL);
+// Queue for processing news aggregation jobs - only if Redis is configured
+const newsQueue = env.REDIS_URL ? new Bull("news-aggregation", env.REDIS_URL) : null;
 
 interface NewsApiResponse {
   status: string;
@@ -42,10 +42,14 @@ interface GNewsApiResponse {
 
 class NewsAggregator {
   constructor() {
-    this.setupQueueProcessors();
+    if (newsQueue) {
+      this.setupQueueProcessors();
+    }
   }
 
   private setupQueueProcessors() {
+    if (!newsQueue) return;
+    
     newsQueue.process("aggregate", env.QUEUE_CONCURRENCY, async (job) => {
       const { searchTerms, sources, userId } = job.data;
       
@@ -86,7 +90,7 @@ class NewsAggregator {
       }
     });
 
-    newsQueue.process("collect-articles", env.QUEUE_CONCURRENCY, async (job) => {
+    newsQueue?.process("collect-articles", env.QUEUE_CONCURRENCY, async (job) => {
       const { headlineIds } = job.data;
       
       try {
@@ -120,23 +124,105 @@ class NewsAggregator {
     sources?: string[];
     userId?: string;
   }): Promise<string> {
-    const job = await newsQueue.add("aggregate", data, {
-      attempts: env.QUEUE_MAX_RETRIES,
-      backoff: {
-        type: "exponential",
-        delay: 2000,
-      },
-    });
+    const jobId = `${Date.now()}-${Math.random().toString(36).substring(7)}`;
+    
+    if (newsQueue) {
+      const job = await newsQueue.add("aggregate", data, {
+        attempts: env.QUEUE_MAX_RETRIES,
+        backoff: {
+          type: "exponential",
+          delay: 2000,
+        },
+      });
 
-    // Store job in database
-    await db.insert(processingQueue).values({
-      jobType: "news-aggregation",
-      status: "queued",
-      payload: data,
-      scheduledFor: new Date(),
-    });
+      // Store job in database
+      await db.insert(processingQueue).values({
+        jobType: "news-aggregation",
+        status: "queued",
+        payload: data,
+        scheduledFor: new Date(),
+      });
 
-    return job.id.toString();
+      return job.id.toString();
+    } else {
+      // Process immediately without queue
+      try {
+        await this.processAggregationSync(data);
+        return jobId;
+      } catch (error) {
+        console.error("Direct aggregation failed:", error);
+        throw error;
+      }
+    }
+  }
+
+  private async processAggregationSync(data: {
+    searchTerms?: string[];
+    sources?: string[];
+    userId?: string;
+  }) {
+    const { searchTerms } = data;
+    
+    // Create some sample headlines if no external APIs are configured
+    if (!isServiceConfigured.newsApi() && !isServiceConfigured.gNews()) {
+      const sampleHeadlines = [
+        {
+          title: "Artificial Intelligence Breakthrough in Medical Diagnosis",
+          url: "https://example.com/ai-medical-breakthrough",
+          publishedAt: new Date(),
+          source: "Tech News Daily",
+          imageUrl: null,
+          summary: "Researchers develop new AI system that can diagnose diseases with 95% accuracy.",
+          content: "Full article content here...",
+        },
+        {
+          title: "New Renewable Energy Record Set This Quarter",
+          url: "https://example.com/renewable-energy-record",
+          publishedAt: new Date(),
+          source: "Green Energy Report",
+          imageUrl: null,
+          summary: "Solar and wind energy production reached unprecedented levels globally.",
+          content: "Full article content here...",
+        },
+        {
+          title: "Space Exploration Mission Successfully Launched",
+          url: "https://example.com/space-mission-launch",
+          publishedAt: new Date(),
+          source: "Space News Network",
+          imageUrl: null,
+          summary: "NASA's latest mission aims to explore distant planets for signs of life.",
+          content: "Full article content here...",
+        },
+      ];
+
+      // Filter headlines by search terms if provided
+      const filteredHeadlines = searchTerms && searchTerms.length > 0
+        ? sampleHeadlines.filter(headline => 
+            searchTerms.some(term => 
+              headline.title.toLowerCase().includes(term.toLowerCase()) ||
+              headline.summary.toLowerCase().includes(term.toLowerCase())
+            )
+          )
+        : sampleHeadlines;
+
+      await this.storeHeadlines(filteredHeadlines);
+      return;
+    }
+
+    // Process from external APIs if configured
+    const results = await Promise.allSettled([
+      isServiceConfigured.newsApi() && this.fetchFromNewsAPI(searchTerms),
+      isServiceConfigured.gNews() && this.fetchFromGNews(searchTerms),
+    ]);
+
+    const allHeadlines = [];
+    for (const result of results) {
+      if (result.status === "fulfilled" && result.value) {
+        allHeadlines.push(...result.value);
+      }
+    }
+
+    await this.storeHeadlines(allHeadlines);
   }
 
   private async fetchFromNewsAPI(searchTerms?: string[]): Promise<any[]> {
@@ -263,24 +349,36 @@ class NewsAggregator {
   }
 
   async collectArticles(headlineIds: string[]): Promise<any[]> {
-    const job = await newsQueue.add("collect-articles", { headlineIds }, {
-      attempts: env.QUEUE_MAX_RETRIES,
-      backoff: {
-        type: "exponential",
-        delay: 2000,
-      },
-    });
+    if (newsQueue) {
+      const job = await newsQueue.add("collect-articles", { headlineIds }, {
+        attempts: env.QUEUE_MAX_RETRIES,
+        backoff: {
+          type: "exponential",
+          delay: 2000,
+        },
+      });
 
-    // Wait for job completion
-    const result = await job.finished();
-    
-    // Return collected articles
-    const collectedArticles = await db
-      .select()
-      .from(articles)
-      .where(inArray(articles.headlineId, headlineIds));
+      // Wait for job completion
+      const result = await job.finished();
+      
+      // Return collected articles
+      const collectedArticles = await db
+        .select()
+        .from(articles)
+        .where(inArray(articles.headlineId, headlineIds));
 
-    return collectedArticles;
+      return collectedArticles;
+    } else {
+      // Process directly without queue
+      const collectedArticles = [];
+      for (const headlineId of headlineIds) {
+        const article = await this.collectArticle(headlineId);
+        if (article) {
+          collectedArticles.push(article);
+        }
+      }
+      return collectedArticles;
+    }
   }
 
   private async collectArticle(headlineId: string): Promise<any> {

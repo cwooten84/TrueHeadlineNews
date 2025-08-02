@@ -105,6 +105,43 @@ router.get("/api/user", async (req, res) => {
   }
 });
 
+// Test Gemini API endpoint
+router.post("/api/test-gemini", async (req, res) => {
+  if (!env.GEMINI_API_KEY) {
+    return res.status(400).json({ 
+      success: false, 
+      error: "Gemini API key not configured",
+      message: "Please add a valid GEMINI_API_KEY to your environment variables"
+    });
+  }
+
+  try {
+    const { GoogleGenerativeAI } = await import("@google/generative-ai");
+    const genAI = new GoogleGenerativeAI(env.GEMINI_API_KEY);
+    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+    
+    const prompt = "Hello! Please respond with a brief confirmation that the Gemini API is working.";
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    const text = response.text();
+    
+    res.json({ 
+      success: true, 
+      message: "Gemini API is working!", 
+      response: text,
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error("Gemini test error:", error);
+    res.json({ 
+      success: false, 
+      error: "Failed to connect to Gemini API - please check your API key",
+      details: error instanceof Error ? error.message : "Unknown error",
+      suggestion: "Visit aistudio.google.com to verify your API key is active and has proper permissions"
+    });
+  }
+});
+
 // Mount feature routes
 router.use("/api/news", newsRoutes);
 router.use("/api/scripts", scriptsRoutes);

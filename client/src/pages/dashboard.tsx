@@ -44,7 +44,27 @@ export default function Dashboard() {
   const [searchTerms, setSearchTerms] = useState("");
   const [selectedHeadlines, setSelectedHeadlines] = useState<string[]>([]);
   const [selectedArticles, setSelectedArticles] = useState<string[]>([]);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [authForm, setAuthForm] = useState({ username: "", password: "" });
   const queryClient = useQueryClient();
+
+  // Check user authentication
+  const { data: userData, isError: userError } = useQuery({
+    queryKey: ["user"],
+    queryFn: async () => {
+      const response = await fetch("/api/user");
+      if (!response.ok) throw new Error("Not authenticated");
+      return response.json();
+    },
+    retry: false,
+  });
+
+  // Update authentication state
+  React.useEffect(() => {
+    setIsLoading(false);
+    setIsAuthenticated(!!userData?.user && !userError);
+  }, [userData, userError]);
 
   // Fetch headlines
   const { data: headlinesData, isLoading: headlinesLoading } = useQuery({
@@ -54,6 +74,7 @@ export default function Dashboard() {
       if (!response.ok) throw new Error("Failed to fetch headlines");
       return response.json();
     },
+    enabled: isAuthenticated,
   });
 
   // Fetch user scripts
@@ -64,6 +85,7 @@ export default function Dashboard() {
       if (!response.ok) throw new Error("Failed to fetch scripts");
       return response.json();
     },
+    enabled: isAuthenticated,
   });
 
   // News aggregation mutation
@@ -115,6 +137,39 @@ export default function Dashboard() {
     },
   });
 
+  // Authentication mutations
+  const loginMutation = useMutation({
+    mutationFn: async () => {
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(authForm),
+      });
+      if (!response.ok) throw new Error("Login failed");
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["user"] });
+      setAuthForm({ username: "", password: "" });
+    },
+  });
+
+  const registerMutation = useMutation({
+    mutationFn: async () => {
+      const response = await fetch("/api/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(authForm),
+      });
+      if (!response.ok) throw new Error("Registration failed");
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["user"] });
+      setAuthForm({ username: "", password: "" });
+    },
+  });
+
   const headlines: Headline[] = headlinesData?.headlines || [];
   const scripts: Script[] = scriptsData?.scripts || [];
 
@@ -132,6 +187,75 @@ export default function Dashboard() {
     return "bg-red-500";
   };
 
+  // Show loading spinner while checking authentication
+  if (isLoading) {
+    return (
+      <div className="container mx-auto p-6 space-y-6">
+        <div className="text-center py-8">
+          <div className="text-lg">Loading...</div>
+        </div>
+      </div>
+    );
+  }
+
+  // Show login form if not authenticated
+  if (!isAuthenticated) {
+    return (
+      <div className="container mx-auto p-6 space-y-6">
+        <div className="max-w-md mx-auto">
+          <Card>
+            <CardHeader>
+              <CardTitle>Welcome to Vertek News</CardTitle>
+              <CardDescription>
+                Please login or create an account to access the dashboard
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Input
+                  placeholder="Username"
+                  value={authForm.username}
+                  onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })}
+                />
+                <Input
+                  type="password"
+                  placeholder="Password"
+                  value={authForm.password}
+                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                />
+              </div>
+              <div className="flex gap-2">
+                <Button 
+                  onClick={() => loginMutation.mutate()}
+                  disabled={loginMutation.isPending || !authForm.username || !authForm.password}
+                  className="flex-1"
+                >
+                  {loginMutation.isPending ? "Logging in..." : "Login"}
+                </Button>
+                <Button 
+                  variant="outline"
+                  onClick={() => registerMutation.mutate()}
+                  disabled={registerMutation.isPending || !authForm.username || !authForm.password}
+                  className="flex-1"
+                >
+                  {registerMutation.isPending ? "Creating..." : "Sign Up"}
+                </Button>
+              </div>
+              {(loginMutation.isError || registerMutation.isError) && (
+                <Alert>
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertDescription>
+                    {loginMutation.error?.message || registerMutation.error?.message || "Authentication failed"}
+                  </AlertDescription>
+                </Alert>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="container mx-auto p-6 space-y-6">
       {/* Header */}
@@ -139,6 +263,7 @@ export default function Dashboard() {
         <div>
           <h1 className="text-3xl font-bold">Vertek News Dashboard</h1>
           <p className="text-muted-foreground">AI-Powered News Aggregation & Script Generation</p>
+          <p className="text-sm text-muted-foreground">Welcome, {userData?.user?.username}!</p>
         </div>
         <div className="flex gap-2">
           <Button 
